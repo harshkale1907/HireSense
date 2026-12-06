@@ -152,10 +152,25 @@ app.get("/api/test", async (req, res) => {
   }
 });
 
+// Health check endpoint - is independent of API key and @google/genai
+app.get("/api/health", async (req, res) => {
+  res.status(200).json({ status: "ok" });
+});
+
+function validateEnv() {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey.trim() === "") {
+    console.error("Fatal: Gemini API Key is missing or empty. Set GEMINI_API_KEY in hiresense-server/.env before starting the server.");
+    process.exit(1);
+  }
+}
+
 if (require.main === module) {
-  app.listen(config.port, () => {
-    console.log(`✅ Server running on http://localhost:${config.port}`);
+  validateEnv();
+  const PORT = process.env.PORT || 5000;
+  app.listen(PORT, () => {
+    console.log(`✅ Server running on ${PORT}`);
   });
 }
 
-module.exports = app;
+module.exports = { app, validateEnv };
