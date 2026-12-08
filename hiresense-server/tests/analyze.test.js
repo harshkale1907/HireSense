@@ -11,7 +11,7 @@ jest.mock("@google/genai", () => ({
 // Pin the limit so a developer's local .env cannot change what the tests expect.
 process.env.MAX_UPLOAD_MB = "5";
 
-const app = require("../index");
+const { app } = require("../index");
 
 const MB = 1024 * 1024;
 
