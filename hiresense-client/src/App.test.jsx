@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axios from "axios";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -185,5 +185,189 @@ describe("copy feedback", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /failed to copy feedback/i
     );
+  });
+});
+
+describe("resume file validation", () => {
+  const MAX_BYTES = 5 * 1024 * 1024;
+
+  test("displays the selected valid PDF name and formatted size", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const file = new File([new Uint8Array(2048)], "candidate-cv.pdf", {
+      type: "application/pdf",
+    });
+
+    await user.upload(fileInput(), file);
+
+    expect(screen.getByText("candidate-cv.pdf")).toBeInTheDocument();
+    expect(screen.getByText("(2.0 KB)")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(submitButton()).toBeEnabled();
+  });
+
+  test("accepts a PDF at the exact 5 MB limit", async () => {
+    axios.post.mockResolvedValue({ data: { feedback: "ok" } });
+    const user = userEvent.setup();
+    render(<App />);
+    const boundaryPdf = new File([new Uint8Array(MAX_BYTES)], "exact-5mb.pdf", {
+      type: "application/pdf",
+    });
+
+    await fillForm(user, { file: boundaryPdf });
+
+    expect(screen.getByText("exact-5mb.pdf")).toBeInTheDocument();
+    expect(screen.getByText("(5.00 MB)")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await user.click(submitButton());
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("accepts an uppercase .PDF file when browser provides an empty MIME type", async () => {
+    axios.post.mockResolvedValue({ data: { feedback: "ok" } });
+    const user = userEvent.setup({ applyAccept: false });
+    render(<App />);
+    const emptyMimePdf = new File(["%PDF-1.4 resume"], "RESUME.PDF", {
+      type: "",
+    });
+
+    await fillForm(user, { file: emptyMimePdf });
+
+    expect(screen.getByText("RESUME.PDF")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await user.click(submitButton());
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("rejects a non-PDF file with an inline error and blocks submission", async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    render(<App />);
+    const textFile = new File(["plain text resume"], "resume.txt", {
+      type: "text/plain",
+    });
+
+    await fillForm(user, { file: textFile });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/invalid file type/i);
+    expect(fileInput()).toBeInvalid();
+    expect(screen.queryByText("resume.txt")).not.toBeInTheDocument();
+    expect(submitButton()).toBeDisabled();
+
+    fireEvent.submit(submitButton().closest("form"));
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(window.alert).not.toHaveBeenCalled();
+  });
+
+  test("rejects an executable renamed to .pdf based on MIME type", async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    render(<App />);
+    const renamedExe = new File(["MZ..."], "resume.pdf", {
+      type: "application/x-msdownload",
+    });
+
+    await fillForm(user, { file: renamedExe });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/invalid file type/i);
+    expect(screen.queryByText("resume.pdf")).not.toBeInTheDocument();
+    expect(submitButton()).toBeDisabled();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  test("rejects a non-.pdf extension even if MIME type is application/pdf", async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    render(<App />);
+    const spoofedFile = new File(["%PDF-1.4"], "resume.exe", {
+      type: "application/pdf",
+    });
+
+    await fillForm(user, { file: spoofedFile });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/invalid file type/i);
+    expect(screen.queryByText("resume.exe")).not.toBeInTheDocument();
+    expect(submitButton()).toBeDisabled();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  test("rejects a PDF larger than 5 MB with an inline error and blocks submission", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const oversizedPdf = new File([new Uint8Array(MAX_BYTES + 1)], "huge.pdf", {
+      type: "application/pdf",
+    });
+
+    await fillForm(user, { file: oversizedPdf });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/5 mb/i);
+    expect(fileInput()).toBeInvalid();
+    expect(screen.queryByText("huge.pdf")).not.toBeInTheDocument();
+    expect(submitButton()).toBeDisabled();
+
+    fireEvent.submit(submitButton().closest("form"));
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  test("clears a previously selected valid file when an invalid file is chosen", async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    render(<App />);
+
+    await fillForm(user, { file: resumeFile() });
+    expect(screen.getByText("resume.pdf")).toBeInTheDocument();
+
+    const invalidFile = new File(["hello"], "notes.docx", {
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
+    await user.upload(fileInput(), invalidFile);
+
+    expect(screen.queryByText("resume.pdf")).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/invalid file type/i);
+    expect(submitButton()).toBeDisabled();
+
+    fireEvent.submit(submitButton().closest("form"));
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  test("recovers and submits when a valid PDF is selected after an invalid file", async () => {
+    axios.post.mockResolvedValue({ data: { feedback: "ok" } });
+    const user = userEvent.setup({ applyAccept: false });
+    render(<App />);
+
+    const invalidFile = new File(["oops"], "bad.png", { type: "image/png" });
+    await fillForm(user, { file: invalidFile });
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(submitButton()).toBeDisabled();
+
+    const validFile = resumeFile();
+    await user.upload(fileInput(), validFile);
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("resume.pdf")).toBeInTheDocument();
+    expect(fileInput()).toBeValid();
+    expect(submitButton()).toBeEnabled();
+
+    await user.click(submitButton());
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(axios.post.mock.calls[0][1].get("resume")).toBe(validFile);
+  });
+
+  test("clears validation error when the file selection is cleared", async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    render(<App />);
+
+    const invalidFile = new File(["oops"], "bad.txt", { type: "text/plain" });
+    await fillForm(user, { file: invalidFile });
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+
+    fireEvent.change(fileInput(), { target: { files: [] } });
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(submitButton()).toBeEnabled();
+
+    await user.click(submitButton());
+    expect(window.alert).toHaveBeenCalledWith(
+      "Please upload resume and enter job title"
+    );
+    expect(axios.post).not.toHaveBeenCalled();
   });
 });
